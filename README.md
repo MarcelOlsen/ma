@@ -1,5 +1,7 @@
 # Ma (間)
 
+> **This is an experiment, not a production framework.** Ma exists to explore what best-in-class DX and type safety look like in a TypeScript HTTP framework. It is not published, has no ecosystem, and nobody should depend on it. If you're looking for something to ship with, use [Hono](https://hono.dev) or [Elysia](https://elysiajs.com).
+
 A TypeScript-first HTTP framework for Bun and Deno. The name is the Japanese concept of negative space — a framework that gets out of your way.
 
 Ma prioritizes **correct type inference above all else**. No internal `any`, no mangled types, no inference bugs. Every design decision exists to make TypeScript work _for_ you rather than against you.
