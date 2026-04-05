@@ -1,0 +1,9 @@
+{
+  "extends": "../tsconfig.bun.json",
+  "compilerOptions": {
+    "noUnusedLocals": false,
+    "noUnusedParameters": false
+  },
+  "include": ["../src/**/*.ts", "./**/*.ts"],
+  "exclude": ["../src/adapters/deno.ts"]
+}

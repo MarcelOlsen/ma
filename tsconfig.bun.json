@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["bun-types"]
+  },
+  "include": ["src/**/*.ts", "examples/**/*.ts"],
+  "exclude": ["src/adapters/deno.ts"]
+}
