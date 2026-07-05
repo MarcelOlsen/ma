@@ -4,6 +4,5 @@
     "noUnusedLocals": false,
     "noUnusedParameters": false
   },
-  "include": ["../src/**/*.ts", "./**/*.ts"],
-  "exclude": ["../src/adapters/deno.ts"]
+  "include": ["../src/**/*.ts", "./**/*.ts"]
 }

@@ -1,215 +1,172 @@
 import { describe, expect, test } from "bun:test"
-import { Type } from "@sinclair/typebox"
-import { Ma } from "../src/core/app"
+import { Ma } from "../src/index"
 
-describe("Ma", () => {
-  // ---------------------------------------------------------------------------
-  // Basic routing
-  // ---------------------------------------------------------------------------
+const req = (path: string, init?: RequestInit) => new Request(`http://test.local${path}`, init)
 
-  test("GET route returns json", async () => {
+describe("routing", () => {
+  test("all seven methods dispatch", async () => {
     const app = new Ma()
-      .get("/hello", (c) => c.json({ message: "world" }))
-
-    const res = await app.handle(new Request("http://localhost/hello"))
-    expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ message: "world" })
-  })
-
-  test("POST route returns json", async () => {
-    const app = new Ma()
-      .post("/items", (c) => c.json({ created: true }))
-
-    const res = await app.handle(new Request("http://localhost/items", { method: "POST" }))
-    expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ created: true })
-  })
-
-  test("404 for unregistered path", async () => {
-    const app = new Ma().get("/hello", (c) => c.json({}))
-
-    const res = await app.handle(new Request("http://localhost/nope"))
-    expect(res.status).toBe(404)
-  })
-
-  test("method mismatch returns 404", async () => {
-    const app = new Ma().get("/hello", (c) => c.json({}))
-
-    const res = await app.handle(new Request("http://localhost/hello", { method: "POST" }))
-    expect(res.status).toBe(404)
-  })
-
-  // ---------------------------------------------------------------------------
-  // Path params
-  // ---------------------------------------------------------------------------
-
-  test("path params are parsed", async () => {
-    const app = new Ma()
-      .get("/users/:id", (c) => c.json({ id: c.params["id"] }))
-
-    const res = await app.handle(new Request("http://localhost/users/42"))
-    expect(await res.json()).toEqual({ id: "42" })
-  })
-
-  // ---------------------------------------------------------------------------
-  // Query params
-  // ---------------------------------------------------------------------------
-
-  test("query params are parsed", async () => {
-    const app = new Ma()
-      .get("/search", (c) => c.json({ q: c.query["q"] }))
-
-    const res = await app.handle(new Request("http://localhost/search?q=hello"))
-    expect(await res.json()).toEqual({ q: "hello" })
-  })
-
-  // ---------------------------------------------------------------------------
-  // Body parsing
-  // ---------------------------------------------------------------------------
-
-  test("JSON body is parsed for POST", async () => {
-    const app = new Ma()
-      .post("/items", (c) => c.json({ received: c.body }))
-
-    const res = await app.handle(new Request("http://localhost/items", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name: "thing" }),
-    }))
-    expect(await res.json()).toEqual({ received: { name: "thing" } })
-  })
-
-  test("malformed JSON returns 400", async () => {
-    const app = new Ma()
-      .post("/items", (c) => c.json({}))
-
-    const res = await app.handle(new Request("http://localhost/items", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: "not json{{{",
-    }))
-    expect(res.status).toBe(400)
-  })
-
-  // ---------------------------------------------------------------------------
-  // TypeBox validation
-  // ---------------------------------------------------------------------------
-
-  test("validates params schema", async () => {
-    const app = new Ma()
-      .get("/users/:id", {
-        params: Type.Object({ id: Type.String({ minLength: 1 }) }),
-      }, (c) => c.json({ id: c.params.id }))
-
-    const ok = await app.handle(new Request("http://localhost/users/42"))
-    expect(ok.status).toBe(200)
-  })
-
-  test("rejects invalid body schema", async () => {
-    const app = new Ma()
-      .post("/items", {
-        body: Type.Object({ name: Type.String() }),
-      }, (c) => c.json({ ok: true }))
-
-    const res = await app.handle(new Request("http://localhost/items", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name: 123 }),
-    }))
-    expect(res.status).toBe(400)
-  })
-
-  test("rejects invalid query schema", async () => {
-    const app = new Ma()
-      .get("/search", {
-        query: Type.Object({ q: Type.String(), page: Type.String() }),
-      }, (c) => c.json({ q: c.query.q }))
-
-    // Missing required "page" param
-    const res = await app.handle(new Request("http://localhost/search?q=hi"))
-    expect(res.status).toBe(400)
-  })
-
-  // ---------------------------------------------------------------------------
-  // Derive
-  // ---------------------------------------------------------------------------
-
-  test("derive adds to context state", async () => {
-    const app = new Ma()
-      .derive(() => ({ db: "postgres" as const }))
-      .get("/test", (c) => c.json({ db: c.get("db") }))
-
-    const res = await app.handle(new Request("http://localhost/test"))
-    expect(await res.json()).toEqual({ db: "postgres" })
-  })
-
-  test("multiple derives chain", async () => {
-    const app = new Ma()
-      .derive(() => ({ a: 1 }))
-      .derive((c) => ({ b: c.get("a") + 1 }))
-      .get("/test", (c) => c.json({ a: c.get("a"), b: c.get("b") }))
-
-    const res = await app.handle(new Request("http://localhost/test"))
-    expect(await res.json()).toEqual({ a: 1, b: 2 })
-  })
-
-  // ---------------------------------------------------------------------------
-  // Hooks
-  // ---------------------------------------------------------------------------
-
-  test("onRequest hook can short-circuit", async () => {
-    const app = new Ma()
-      .onRequest(() => new Response("blocked", { status: 403 }))
-      .get("/test", (c) => c.json({ ok: true }))
-
-    const res = await app.handle(new Request("http://localhost/test"))
-    expect(res.status).toBe(403)
-  })
-
-  test("onError hook catches handler errors", async () => {
-    const app = new Ma()
-      .onError((_c, err) => new Response(String(err), { status: 500 }))
-      .get("/boom", () => { throw new Error("kaboom") })
-
-    const res = await app.handle(new Request("http://localhost/boom"))
-    expect(res.status).toBe(500)
-    expect(await res.text()).toBe("Error: kaboom")
-  })
-
-  // ---------------------------------------------------------------------------
-  // All HTTP methods
-  // ---------------------------------------------------------------------------
-
-  test("all HTTP methods work", async () => {
-    const app = new Ma()
-      .get("/test", (c) => c.json({ m: "GET" }))
-      .post("/test", (c) => c.json({ m: "POST" }))
-      .put("/test", (c) => c.json({ m: "PUT" }))
-      .delete("/test", (c) => c.json({ m: "DELETE" }))
-      .patch("/test", (c) => c.json({ m: "PATCH" }))
-
-    for (const method of ["GET", "POST", "PUT", "DELETE", "PATCH"] as const) {
-      const res = await app.handle(new Request("http://localhost/test", { method }))
-      expect(await res.json()).toEqual({ m: method })
+      .get("/x", () => "get")
+      .post("/x", () => "post")
+      .put("/x", () => "put")
+      .delete("/x", () => "delete")
+      .patch("/x", () => "patch")
+      .head("/x", () => "head")
+      .options("/x", () => "options")
+    for (const method of ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"]) {
+      const res = await app.handle(req("/x", { method }))
+      expect(await res.text()).toBe(method.toLowerCase())
     }
+    const head = await app.handle(req("/x", { method: "HEAD" }))
+    expect(head.status).toBe(200)
   })
 
-  // ---------------------------------------------------------------------------
-  // Chaining
-  // ---------------------------------------------------------------------------
+  test("path params reach the handler decoded", async () => {
+    const app = new Ma().get("/users/:id", (c) => ({ id: c.params.id }))
+    const res = await app.handle(req("/users/hello%20world"))
+    expect(await res.json()).toEqual({ id: "hello world" })
+  })
 
-  test("methods are chainable", async () => {
+  test("wildcard captures the rest of the path", async () => {
+    const app = new Ma().get("/files/*", (c) => ({ rest: c.params["*"] }))
+    const res = await app.handle(req("/files/a/b/c.txt"))
+    expect(await res.json()).toEqual({ rest: "a/b/c.txt" })
+  })
+
+  test("unmatched path is a plain 404", async () => {
+    const app = new Ma().get("/x", () => "x")
+    const res = await app.handle(req("/nope"))
+    expect(res.status).toBe(404)
+    expect(await res.text()).toBe("Not Found")
+  })
+
+  test("custom notFound sees context and coerces its return", async () => {
     const app = new Ma()
-      .get("/a", (c) => c.json({ route: "a" }))
-      .get("/b", (c) => c.json({ route: "b" }))
-      .post("/c", (c) => c.json({ route: "c" }))
+      .decorate("name", "ma")
+      .notFound((c) => ({ missing: c.path, app: c.get("name") }))
+    const res = await app.handle(req("/ghost"))
+    expect(await res.json()).toEqual({ missing: "/ghost", app: "ma" })
+  })
+})
 
-    const a = await app.handle(new Request("http://localhost/a"))
-    const b = await app.handle(new Request("http://localhost/b"))
-    const c = await app.handle(new Request("http://localhost/c", { method: "POST" }))
+describe("response coercion", () => {
+  test("string → text/plain", async () => {
+    const res = await new Ma().get("/", () => "hi").handle(req("/"))
+    expect(res.headers.get("content-type")).toContain("text/plain")
+    expect(await res.text()).toBe("hi")
+  })
 
-    expect(await a.json()).toEqual({ route: "a" })
-    expect(await b.json()).toEqual({ route: "b" })
-    expect(await c.json()).toEqual({ route: "c" })
+  test("object → application/json", async () => {
+    const res = await new Ma().get("/", () => ({ a: 1 })).handle(req("/"))
+    expect(res.headers.get("content-type")).toContain("application/json")
+    expect(await res.json()).toEqual({ a: 1 })
+  })
+
+  test("number → JSON, not a status code", async () => {
+    const res = await new Ma().get("/", () => 42).handle(req("/"))
+    expect(res.status).toBe(200)
+    expect(await res.json()).toBe(42)
+  })
+
+  test("null and undefined → 204", async () => {
+    const app = new Ma().get("/null", () => null).get("/undef", () => undefined)
+    expect((await app.handle(req("/null"))).status).toBe(204)
+    expect((await app.handle(req("/undef"))).status).toBe(204)
+  })
+
+  test("Response passes through untouched", async () => {
+    const app = new Ma().get("/", () => new Response("raw", { status: 418 }))
+    const res = await app.handle(req("/"))
+    expect(res.status).toBe(418)
+    expect(await res.text()).toBe("raw")
+  })
+
+  test("c.json carries custom status and headers", async () => {
+    const app = new Ma().get("/", (c) =>
+      c.json({ made: true }, { status: 201, headers: { "x-total": "9" } }),
+    )
+    const res = await app.handle(req("/"))
+    expect(res.status).toBe(201)
+    expect(res.headers.get("x-total")).toBe("9")
+  })
+
+  test("c.redirect sets location", async () => {
+    const app = new Ma().get("/", (c) => c.redirect("/there", 301))
+    const res = await app.handle(req("/"))
+    expect(res.status).toBe(301)
+    expect(res.headers.get("location")).toBe("/there")
+  })
+})
+
+describe("context state", () => {
+  test("decorate is visible in handlers", async () => {
+    const app = new Ma().decorate("version", "2.0").get("/", (c) => c.get("version"))
+    expect(await (await app.handle(req("/"))).text()).toBe("2.0")
+  })
+
+  test("derives layer and can be async", async () => {
+    const app = new Ma()
+      .derive(() => ({ base: 2 }))
+      .derive(async (c) => ({ doubled: c.get("base") * 2 }))
+      .get("/", (c) => ({ n: c.get("doubled") }))
+    expect(await (await app.handle(req("/"))).json()).toEqual({ n: 4 })
+  })
+
+  test("derives run per request, not at startup", async () => {
+    let runs = 0
+    const app = new Ma().derive(() => ({ n: ++runs })).get("/", (c) => ({ n: c.get("n") }))
+    expect(runs).toBe(0)
+    await app.handle(req("/"))
+    await app.handle(req("/"))
+    expect(runs).toBe(2)
+  })
+})
+
+describe("groups", () => {
+  test("prefixes routes, supports nesting", async () => {
+    const app = new Ma().group("/api", (g) =>
+      g.get("/health", () => "ok").group("/v1", (v) => v.get("/users", () => ["a"])),
+    )
+    expect(await (await app.handle(req("/api/health"))).text()).toBe("ok")
+    expect(await (await app.handle(req("/api/v1/users"))).json()).toEqual(["a"])
+    expect((await app.handle(req("/health"))).status).toBe(404)
+  })
+})
+
+describe("plugins", () => {
+  test("use() applies an app transformer", async () => {
+    const app = new Ma()
+      .use((a) => a.decorate("plugged", true))
+      .get("/", (c) => ({ plugged: c.get("plugged") }))
+    expect(await (await app.handle(req("/"))).json()).toEqual({ plugged: true })
+  })
+})
+
+describe("hooks", () => {
+  test("onRequest can short-circuit", async () => {
+    let handlerRan = false
+    const app = new Ma()
+      .onRequest((c) => {
+        if (c.header("x-block")) return new Response("blocked", { status: 403 })
+      })
+      .get("/", () => {
+        handlerRan = true
+        return "through"
+      })
+    const blocked = await app.handle(req("/", { headers: { "x-block": "1" } }))
+    expect(blocked.status).toBe(403)
+    expect(handlerRan).toBe(false)
+    expect(await (await app.handle(req("/"))).text()).toBe("through")
+  })
+
+  test("onResponse observes every response", async () => {
+    const seen: number[] = []
+    const app = new Ma()
+      .onResponse((_c, res) => {
+        seen.push(res.status)
+      })
+      .get("/", () => "ok")
+    await app.handle(req("/"))
+    expect(seen).toEqual([200])
   })
 })

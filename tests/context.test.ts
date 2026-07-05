@@ -1,139 +1,100 @@
 import { describe, expect, test } from "bun:test"
-import { Context } from "../src/core/context"
+import { Ma } from "../src/index"
 
-function makeCtx(overrides: {
-  url?: string
-  method?: string
-  params?: Record<string, string>
-  body?: unknown
-  query?: Record<string, string>
-  state?: Record<string, unknown>
-  headers?: Record<string, string>
-} = {}) {
-  return new Context({
-    req: new Request(overrides.url ?? "http://localhost/test", {
-      method: overrides.method ?? "GET",
-      ...(overrides.headers ? { headers: overrides.headers } : {}),
-    }),
-    params: overrides.params ?? {},
-    body: overrides.body ?? null,
-    query: overrides.query ?? {},
-    state: overrides.state ?? {},
-  })
-}
+const req = (path: string, init?: RequestInit) => new Request(`http://test.local${path}`, init)
 
-describe("Context", () => {
-  // ---------------------------------------------------------------------------
-  // Derived state
-  // ---------------------------------------------------------------------------
-
-  test("get/set derived state", () => {
-    const c = makeCtx({ state: { db: "postgres" } })
-    expect(c.get("db")).toBe("postgres")
-
-    c.set("auth", { userId: 1 })
-    expect(c.get("auth")).toEqual({ userId: 1 })
-  })
-
-  // ---------------------------------------------------------------------------
-  // Parsed inputs
-  // ---------------------------------------------------------------------------
-
-  test("params returns parsed path params", () => {
-    const c = makeCtx({ params: { id: "42", slug: "hello" } })
-    expect(c.params).toEqual({ id: "42", slug: "hello" })
-  })
-
-  test("body returns parsed body", () => {
-    const c = makeCtx({ body: { name: "Alice", age: 30 } })
-    expect(c.body).toEqual({ name: "Alice", age: 30 })
-  })
-
-  test("query returns parsed query params", () => {
-    const c = makeCtx({ query: { page: "1", limit: "20" } })
-    expect(c.query).toEqual({ page: "1", limit: "20" })
-  })
-
-  // ---------------------------------------------------------------------------
-  // Response methods
-  // ---------------------------------------------------------------------------
-
-  test("json() returns JSON response with correct headers", async () => {
-    const c = makeCtx()
-    const res = c.json({ ok: true })
-
-    expect(res.headers.get("content-type")).toBe("application/json; charset=utf-8")
-    expect(await res.json()).toEqual({ ok: true })
-  })
-
-  test("json() respects custom status and headers", async () => {
-    const c = makeCtx()
-    const res = c.json({ error: "not found" }, {
-      status: 404,
-      headers: { "x-custom": "yes" },
+describe("context", () => {
+  test("exposes method, path, url and headers", async () => {
+    const app = new Ma().get("/info", (c) => ({
+      method: c.method,
+      path: c.path,
+      host: c.url.host,
+      ua: c.header("user-agent"),
+    }))
+    const res = await app.handle(req("/info", { headers: { "user-agent": "test-agent" } }))
+    expect(await res.json()).toEqual({
+      method: "GET",
+      path: "/info",
+      host: "test.local",
+      ua: "test-agent",
     })
-
-    expect(res.status).toBe(404)
-    expect(res.headers.get("x-custom")).toBe("yes")
-    expect(res.headers.get("content-type")).toBe("application/json; charset=utf-8")
   })
 
-  test("text() returns plain text response", async () => {
-    const c = makeCtx()
-    const res = c.text("hello world")
-
-    expect(res.headers.get("content-type")).toBe("text/plain; charset=utf-8")
-    expect(await res.text()).toBe("hello world")
+  test("query params arrive as strings", async () => {
+    const app = new Ma().get("/q", (c) => c.query)
+    const res = await app.handle(req("/q?a=1&b=two"))
+    expect(await res.json()).toEqual({ a: "1", b: "two" })
   })
 
-  test("html() returns HTML response", async () => {
-    const c = makeCtx()
-    const res = c.html("<h1>Hi</h1>")
-
-    expect(res.headers.get("content-type")).toBe("text/html; charset=utf-8")
-    expect(await res.text()).toBe("<h1>Hi</h1>")
+  test("set/get state round-trips within a request", async () => {
+    const app = new Ma().get("/", (c) => {
+      c.set("late", "value")
+      return { late: (c as unknown as { get(k: string): unknown }).get("late") }
+    })
+    expect(await (await app.handle(req("/"))).json()).toEqual({ late: "value" })
   })
 
-  test("redirect() returns 302 by default", () => {
-    const c = makeCtx()
-    const res = c.redirect("/login")
+  test("c.text and c.html set content types", async () => {
+    const app = new Ma().get("/t", (c) => c.text("plain")).get("/h", (c) => c.html("<b>bold</b>"))
+    expect((await app.handle(req("/t"))).headers.get("content-type")).toContain("text/plain")
+    expect((await app.handle(req("/h"))).headers.get("content-type")).toContain("text/html")
+  })
+})
 
-    expect(res.status).toBe(302)
-    expect(res.headers.get("location")).toBe("/login")
+describe("cookies", () => {
+  test("reads request cookies, including quoted and encoded values", async () => {
+    const app = new Ma().get("/", (c) => ({
+      session: c.cookie("session"),
+      quoted: c.cookie("quoted"),
+      encoded: c.cookie("encoded"),
+      missing: c.cookie("missing") ?? null,
+    }))
+    const res = await app.handle(
+      req("/", { headers: { cookie: 'session=abc; quoted="q v"; encoded=a%20b' } }),
+    )
+    expect(await res.json()).toEqual({
+      session: "abc",
+      quoted: "q v",
+      encoded: "a b",
+      missing: null,
+    })
   })
 
-  test("redirect() accepts custom status", () => {
-    const c = makeCtx()
-    const res = c.redirect("/new", 301)
-
-    expect(res.status).toBe(301)
-    expect(res.headers.get("location")).toBe("/new")
+  test("setCookie serializes attributes onto the response", async () => {
+    const app = new Ma().get("/", (c) => {
+      c.setCookie("session", "s1", {
+        httpOnly: true,
+        secure: true,
+        maxAge: 3600,
+        path: "/",
+        sameSite: "strict",
+      })
+      return "ok"
+    })
+    const header = (await app.handle(req("/"))).headers.get("set-cookie")
+    expect(header).toContain("session=s1")
+    expect(header).toContain("Max-Age=3600")
+    expect(header).toContain("Path=/")
+    expect(header).toContain("SameSite=Strict")
+    expect(header).toContain("HttpOnly")
+    expect(header).toContain("Secure")
   })
 
-  test("status() returns bare response with code", () => {
-    const c = makeCtx()
-    const res = c.status(204)
-
-    expect(res.status).toBe(204)
+  test("multiple cookies each get their own header", async () => {
+    const app = new Ma().get("/", (c) => {
+      c.setCookie("a", "1")
+      c.setCookie("b", "2")
+      return "ok"
+    })
+    const res = await app.handle(req("/"))
+    expect(res.headers.getSetCookie()).toEqual(["a=1", "b=2"])
   })
 
-  // ---------------------------------------------------------------------------
-  // Convenience getters
-  // ---------------------------------------------------------------------------
-
-  test("method returns request method", () => {
-    const c = makeCtx({ method: "POST" })
-    expect(c.method).toBe("POST")
-  })
-
-  test("path returns pathname", () => {
-    const c = makeCtx({ url: "http://localhost/users/123?q=test" })
-    expect(c.path).toBe("/users/123")
-  })
-
-  test("header() reads request headers", () => {
-    const c = makeCtx({ headers: { authorization: "Bearer tok" } })
-    expect(c.header("authorization")).toBe("Bearer tok")
-    expect(c.header("x-missing")).toBeNull()
+  test("cookies attach even when the handler returns its own Response", async () => {
+    const app = new Ma().get("/", (c) => {
+      c.setCookie("k", "v")
+      return new Response("custom")
+    })
+    expect((await app.handle(req("/"))).headers.get("set-cookie")).toBe("k=v")
   })
 })

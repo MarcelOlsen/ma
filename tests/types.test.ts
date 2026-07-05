@@ -1,194 +1,151 @@
 /**
- * Type-level assertions for the Ma type layer.
- * These are compile-time tests — if this file compiles, the types are correct.
+ * Type-level assertions — the compile-time contract of the framework.
+ * If this file typechecks, inference is correct. The lone runtime test
+ * exists so the file counts as a suite.
  */
-
-import { Type } from "@sinclair/typebox"
-import type { Static } from "@sinclair/typebox"
+import { test, expect } from "bun:test"
+import { z } from "zod"
+import { Ma, mc, HttpError } from "../src/index"
 import type {
-  TypedResponse,
-  ExtractOutput,
-  RouteMap,
-  MergeRoute,
+  ClientResponse,
   ExtractParams,
-  RouteKey,
-  ResolveOutput,
-  InputSchema,
-  ContextState,
+  InferContext,
+  InferErrors,
+  InferInput,
+  InferOutput,
   MergeCtx,
-  ResolvedParams,
-  ResolvedBody,
-  ResolvedQuery,
-  Client,
-  Equal,
-  Expect,
-} from "../src/types/index"
+  RouteMap,
+} from "../src/index"
+import type { Equal, Expect } from "./assert"
 
-// ---------------------------------------------------------------------------
-// TypedResponse & ExtractOutput
-// ---------------------------------------------------------------------------
+// --- path params ------------------------------------------------------------
 
-declare function makeTypedResponse<T>(data: T): TypedResponse<T>
+type _P1 = Expect<Equal<ExtractParams<"/users/:id">, { id: string }>>
+type _P2 = Expect<Equal<ExtractParams<"/users/:id/posts/:postId">, { id: string; postId: string }>>
+type _P3 = Expect<Equal<ExtractParams<"/files/*">, { "*": string }>>
+type _P4 = Expect<Equal<ExtractParams<"/health">, Record<string, never>>>
 
-// Sync handler
-const syncHandler = () => makeTypedResponse({ id: 1, name: "Alice" })
-type _T1 = Expect<Equal<ExtractOutput<typeof syncHandler>, { id: number; name: string }>>
+// --- context merging --------------------------------------------------------
 
-// Async handler
-const asyncHandler = async () => makeTypedResponse({ ok: true })
-type _T2 = Expect<Equal<ExtractOutput<typeof asyncHandler>, { ok: boolean }>>
+type _M1 = Expect<Equal<MergeCtx<{ a: number }, { b: string }>, { a: number; b: string }>>
+type _M2 = Expect<Equal<MergeCtx<{ a: number }, { a: string }>, { a: string }>>
 
-// .then() chain (Promise depth)
-const thenHandler = () => Promise.resolve(makeTypedResponse("hello")).then((r) => r)
-type _T3 = Expect<Equal<ExtractOutput<typeof thenHandler>, string>>
+// --- output inference -------------------------------------------------------
 
-// Non-branded Response → unknown (body type can't be inferred)
-const plainHandler = () => new Response("plain")
-type _T4 = Expect<Equal<ExtractOutput<typeof plainHandler>, unknown>>
+const app = new Ma()
+  .get("/plain", () => ({ n: 1 }))
+  .get("/branded", (c) => c.json({ tagged: true }))
+  .get("/text", (c) => c.text("hi"))
+  .get("/pinned", { response: z.object({ id: z.number() }) }, () => ({ id: 1 }))
+  .get("/users/:id", (c) => ({ id: c.params.id }))
+  .post(
+    "/users",
+    { body: z.object({ name: z.string(), size: z.string().transform((s) => s.length) }) },
+    (c) => ({ name: c.body.name, size: c.body.size }),
+  )
+  .get(
+    "/find/:id",
+    {
+      params: z.object({ id: z.coerce.number() }),
+      errors: {
+        404: z.object({ message: z.string() }),
+        403: z.object({ message: z.string(), required: z.string() }),
+      },
+    },
+    (c) => {
+      type _ParamsCoerced = Expect<Equal<typeof c.params, { id: number }>>
+      if (c.params.id === 0) return c.error(404, { message: "not found" })
+      if (c.params.id === 1) return c.error(403, { message: "forbidden", required: "admin" })
+      return c.json({ id: c.params.id })
+    },
+  )
 
-// Plain value → the value type itself (Elysia-style return)
-const plainValueHandler = () => ({ id: 1, name: "Alice" })
-type _T5 = Expect<Equal<ExtractOutput<typeof plainValueHandler>, { id: number; name: string }>>
+type Routes = (typeof app)["_routes"]
 
-const plainStringHandler = () => "hello"
-type _T6 = Expect<Equal<ExtractOutput<typeof plainStringHandler>, string>>
+type _O1 = Expect<Equal<Routes["GET /plain"]["output"], { n: number }>>
+type _O2 = Expect<Equal<Routes["GET /branded"]["output"], { tagged: boolean }>>
+type _O3 = Expect<Equal<Routes["GET /text"]["output"], string>>
+type _O4 = Expect<Equal<Routes["GET /pinned"]["output"], { id: number }>>
+// c.error returns are excluded from the success output
+type _O5 = Expect<Equal<Routes["GET /find/:id"]["output"], { id: number }>>
+// client-side body type is the schema *input* (pre-transform)
+type _O6 = Expect<Equal<Routes["POST /users"]["body"], { name: string; size: string }>>
+// server-side body type is the schema *output* (post-transform) — asserted via handler output
+type _O7 = Expect<Equal<Routes["POST /users"]["output"], { name: string; size: number }>>
 
-// ---------------------------------------------------------------------------
-// ExtractParams
-// ---------------------------------------------------------------------------
+// --- client tree ------------------------------------------------------------
 
-type _P1 = Expect<Equal<ExtractParams<"/users">, Record<string, never>>>
-type _P2 = Expect<Equal<ExtractParams<"/users/:id">, { id: string }>>
-type _P3 = Expect<Equal<ExtractParams<"/users/:id/posts/:postId">, { id: string; postId: string }>>
-type _P4 = Expect<Equal<ExtractParams<"/:a/:b/:c">, { a: string; b: string; c: string }>>
+const client = mc(app)
 
-// ---------------------------------------------------------------------------
-// RouteKey
-// ---------------------------------------------------------------------------
-
-type _K1 = Expect<Equal<RouteKey<"get", "/users">, "GET /users">>
-type _K2 = Expect<Equal<RouteKey<"POST", "/items">, "POST /items">>
-
-// ---------------------------------------------------------------------------
-// MergeRoute — flat merge, no intersections
-// ---------------------------------------------------------------------------
-
-type EmptyRoutes = {}
-type Routes1 = MergeRoute<EmptyRoutes, "GET /users", { id: number }>
-type _M1 = Expect<Equal<Routes1["GET /users"]["output"], { id: number }>>
-
-type Routes2 = MergeRoute<Routes1, "POST /users", { created: boolean }>
-type _M2 = Expect<Equal<Routes2["GET /users"]["output"], { id: number }>>
-type _M3 = Expect<Equal<Routes2["POST /users"]["output"], { created: boolean }>>
-
-// Overwrite existing key
-type Routes3 = MergeRoute<Routes2, "GET /users", { id: string; name: string }>
-type _M4 = Expect<Equal<Routes3["GET /users"]["output"], { id: string; name: string }>>
-type _M5 = Expect<Equal<Routes3["POST /users"]["output"], { created: boolean }>>
-
-// ---------------------------------------------------------------------------
-// MergeCtx — flat context merge
-// ---------------------------------------------------------------------------
-
-type Ctx0 = {}
-type Ctx1 = MergeCtx<Ctx0, { db: "Database" }>
-type _C1 = Expect<Equal<Ctx1, { db: "Database" }>>
-
-type Ctx2 = MergeCtx<Ctx1, { auth: "AuthService" }>
-type _C2 = Expect<Equal<Ctx2, { db: "Database"; auth: "AuthService" }>>
-
-// Override existing key
-type Ctx3 = MergeCtx<Ctx2, { db: "BetterDatabase" }>
-type _C3 = Expect<Equal<Ctx3, { db: "BetterDatabase"; auth: "AuthService" }>>
-
-// ---------------------------------------------------------------------------
-// ResolvedParams / ResolvedBody / ResolvedQuery
-// ---------------------------------------------------------------------------
-
-const ParamsSchema = Type.Object({ id: Type.String() })
-const BodySchema = Type.Object({ name: Type.String(), age: Type.Number() })
-const QuerySchema = Type.Object({ page: Type.String() })
-
-type SchemaInput = {
-  params: typeof ParamsSchema
-  body: typeof BodySchema
-  query: typeof QuerySchema
-}
-
-type _R1 = Expect<Equal<ResolvedParams<SchemaInput>, { id: string }>>
-type _R2 = Expect<Equal<ResolvedBody<SchemaInput>, { name: string; age: number }>>
-type _R3 = Expect<Equal<ResolvedQuery<SchemaInput>, { page: string }>>
-
-// Fallback when no schema
-type _R4 = Expect<Equal<ResolvedParams<{}>, Record<string, string>>>
-type _R5 = Expect<Equal<ResolvedBody<{}>, unknown>>
-type _R6 = Expect<Equal<ResolvedQuery<{}>, Record<string, string>>>
-
-// ---------------------------------------------------------------------------
-// ResolveOutput — response schema vs handler inference
-// ---------------------------------------------------------------------------
-
-const ResponseSchema = Type.Object({ id: Type.Number(), name: Type.String() })
-
-// With response schema → Static<TResponseSchema>
-type _RO1 = Expect<
+type _C1 = Expect<Equal<InferOutput<typeof client.plain.get>, { n: number }>>
+type _C2 = Expect<Equal<InferOutput<(typeof client.users)[":id"]["get"]>, { id: string }>>
+type _C3 = Expect<
+  Equal<InferInput<typeof client.users.post>["body"], { name: string; size: string }>
+>
+type _C4 = Expect<
   Equal<
-    ResolveOutput<typeof syncHandler, typeof ResponseSchema>,
-    { id: number; name: string }
+    InferErrors<(typeof client.find)[":id"]["get"]>,
+    | { ok: false; status: 404; data: { message: string }; headers: Headers }
+    | { ok: false; status: 403; data: { message: string; required: string }; headers: Headers }
   >
 >
 
-// Without response schema → ExtractOutput<H>
-type _RO2 = Expect<
-  Equal<
-    ResolveOutput<typeof syncHandler, undefined>,
-    { id: number; name: string }
-  >
->
+// routes without declared errors return the honest union — data is unknown on failure
+type PlainRes = Awaited<ReturnType<typeof client.plain.get>>
+type _C5 = Expect<Equal<PlainRes, ClientResponse<{ n: number }>>>
 
-// ---------------------------------------------------------------------------
-// RouteKey composition
-// ---------------------------------------------------------------------------
-
-type _RK = Expect<Equal<RouteKey<"get", "/users/:id">, "GET /users/:id">>
-
-// ---------------------------------------------------------------------------
-// Client type construction
-// ---------------------------------------------------------------------------
-
-type TestRoutes = {
-  "GET /users": { output: { id: number; name: string }; input: {} }
-  "POST /users": {
-    output: { created: boolean }
-    input: { body: typeof BodySchema }
+export async function narrows() {
+  const res = await client.find[":id"].get({ id: "5" })
+  if (res.ok) {
+    type _S = Expect<Equal<typeof res.data, { id: number }>>
+  } else if (res.status === 404) {
+    type _E404 = Expect<Equal<typeof res.data, { message: string }>>
+  } else {
+    type _E403 = Expect<Equal<typeof res.data, { message: string; required: string }>>
   }
-  "GET /users/:id": {
-    output: { id: number; name: string }
-    input: { params: typeof ParamsSchema }
+
+  const plain = await client.plain.get()
+  if (plain.ok) {
+    type _S = Expect<Equal<typeof plain.data, { n: number }>>
+  } else {
+    type _F = Expect<Equal<typeof plain.data, unknown>>
   }
 }
 
-type TestClient = Client<TestRoutes>
+// --- context accumulation ---------------------------------------------------
 
-// Tree navigation — static segments as properties
-type _CL1 = Expect<Equal<
-  Awaited<ReturnType<TestClient["users"]["get"]>>["json"] extends () => Promise<{ id: number; name: string }> ? true : false,
-  true
->>
+type User = { id: number; name: string }
 
-// POST with body args
-type _CL2 = Expect<Equal<
-  Parameters<TestClient["users"]["post"]>[0],
-  { body: { name: string; age: number } }
->>
+const ctxApp = new Ma()
+  .decorate("version", "1.0.0")
+  .derive(() => ({ user: null as User | null }))
+  .guard<{ user: User }>((c) => {
+    if (!c.get("user")) throw new HttpError(401)
+  })
+  .get("/me", (c) => {
+    // narrowed by the guard: User, not User | null
+    type _Narrowed = Expect<Equal<ReturnType<typeof c.get<"user">>, User>>
+    return c.json({ name: c.get("user").name, version: c.get("version") })
+  })
 
-// GET with param segment — params are flat in method args
-type _CL3 = Expect<Equal<
-  Parameters<TestClient["users"][":id"]["get"]>[0],
-  { id: string }
->>
+type _X1 = Expect<Equal<InferContext<typeof ctxApp>, { version: string; user: User }>>
 
-// ---------------------------------------------------------------------------
-// Compile check — if this file compiles, all assertions pass.
-// ---------------------------------------------------------------------------
-export {}
+// --- groups -----------------------------------------------------------------
+
+const grouped = new Ma().group("/api", (g) => g.get("/health", () => "ok"))
+type _G1 = Expect<Equal<(typeof grouped)["_routes"]["GET /api/health"]["output"], string>>
+
+// --- plugins ----------------------------------------------------------------
+
+function versionPlugin<TCtx extends Record<string, unknown>, TRoutes extends RouteMap>(
+  plugged: Ma<TCtx, TRoutes>,
+) {
+  return plugged.decorate("pluginVersion", 2)
+}
+
+const withPlugin = new Ma().use(versionPlugin).get("/v", (c) => c.get("pluginVersion"))
+type _U1 = Expect<Equal<(typeof withPlugin)["_routes"]["GET /v"]["output"], number>>
+
+test("type suite compiles", () => {
+  expect(true).toBe(true)
+})

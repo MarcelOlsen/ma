@@ -1,22 +1,30 @@
 {
   "name": "@ma/core",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "Ma (間) — TypeScript-first HTTP framework for Bun and Deno",
+  "license": "MIT",
   "type": "module",
   "main": "src/index.ts",
   "types": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
   "scripts": {
     "check": "tsgo --noEmit -p tsconfig.bun.json && tsgo --noEmit -p tsconfig.deno.json && tsgo --noEmit -p tests/tsconfig.json",
     "test": "bun test",
-    "bench": "bun run benchmarks/index.ts"
+    "lint": "oxlint",
+    "fmt": "oxfmt",
+    "fmt:check": "oxfmt --check"
   },
   "dependencies": {
-    "@sinclair/typebox": "^0.34.0"
+    "@standard-schema/spec": "^1.1.0"
   },
   "devDependencies": {
     "@types/bun": "latest",
     "@typescript/native-preview": "^7.0.0-dev.20260404.1",
-    "typescript": "^6.0.2"
-  },
-  "license": "MIT"
+    "oxfmt": "^0.57.0",
+    "oxlint": "^1.72.0",
+    "typescript": "^6.0.2",
+    "zod": "^4.4.3"
+  }
 }

@@ -1,94 +1,45 @@
 /**
- * Example — Plugin composition with .use().
+ * Plugins are plain functions from app to app — guards, derives and routes
+ * they add carry their types through .use().
  *
- * Demonstrates:
- *   - Defining reusable plugins as plain functions
- *   - Plugins can add derives, guards, decorations, and routes
- *   - Plugins compose via chained .use() calls
- *   - Full type propagation — context types flow through plugins
- *
- * Run: bun run examples/plugin.ts
+ *   bun run examples/plugin.ts
  */
+import { HttpError, Ma, mc } from "@ma/core"
+import type { ContextState, RouteMap } from "@ma/core"
 
-import { Ma, HTTPException, mc } from "../src"
-import { Type } from "@sinclair/typebox"
+type User = { name: string; role: "admin" | "member" }
 
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
-
-type User = { id: number; name: string; role: "admin" | "user" }
-
-// ---------------------------------------------------------------------------
-// Reusable plugins — plain functions, no special wrapper needed
-// ---------------------------------------------------------------------------
-
-/** Adds request timing to context. */
-function timing<T extends Record<string, unknown>, R extends Record<string, unknown>>(app: Ma<T, R>) {
-  return app.derive(() => ({ requestedAt: Date.now() }))
-}
-
-/** Parses auth header, adds user to context, and guards. */
-function auth<T extends Record<string, unknown>, R extends Record<string, unknown>>(app: Ma<T, R>) {
+/** Auth plugin: derives a user from the authorization header and requires it. */
+function auth<TCtx extends ContextState, TRoutes extends RouteMap>(app: Ma<TCtx, TRoutes>) {
   return app
-    .derive((c) => {
-      const token = c.header("authorization")
-      const users: Record<string, User> = {
-        "alice": { id: 1, name: "Alice", role: "admin" },
-        "bob": { id: 2, name: "Bob", role: "user" },
-      }
-      return { user: (token ? users[token] : null) as User | null }
-    })
+    .derive((c) => ({
+      user:
+        c.header("authorization") === "Bearer valid"
+          ? ({ name: "Alice", role: "admin" } as User)
+          : null,
+    }))
     .guard<{ user: User }>((c) => {
-      if (!c.get("user"))
-        throw new HTTPException(401, { json: { error: "unauthorized" } })
+      if (!c.get("user")) throw new HttpError(401, { message: "log in first" })
     })
 }
-
-/** Adds an admin-only guard. Must come after auth. */
-function adminOnly<T extends { user: User } & Record<string, unknown>, R extends Record<string, unknown>>(app: Ma<T, R>) {
-  return app.guard<{ user: User & { role: "admin" } }>((c) => {
-    if (c.get("user").role !== "admin")
-      throw new HTTPException(403, { json: { error: "admin required" } })
-  })
-}
-
-// ---------------------------------------------------------------------------
-// App — compose plugins
-// ---------------------------------------------------------------------------
 
 const app = new Ma()
-  .use(timing)
-  .get("/health", (c) => c.json({ status: "ok", ts: c.get("requestedAt") }))
-
+  .get("/public", () => "anyone can read this")
   .use(auth)
-  .get("/me", (c) => c.json({
-    id: c.get("user").id,
-    name: c.get("user").name,
-  }))
+  .get("/me", (c) => ({ name: c.get("user").name })) // user is User — narrowed, no null check
+  .group("/admin", (g) =>
+    g
+      .guard((c) => {
+        if (c.get("user").role !== "admin")
+          return Response.json({ message: "admins only" }, { status: 403 })
+      })
+      .get("/stats", () => ({ uptime: process.uptime() })),
+  )
 
-  .use(adminOnly)
-  .get("/admin/stats", (c) => c.json({
-    admin: c.get("user").name,
-    role: c.get("user").role, // narrowed to "admin"
-  }))
+const anonymous = mc(app)
+console.log("public:", (await anonymous.public.get()).data)
+console.log("me (no token):", (await anonymous.me.get()).status) // 401
 
-// ---------------------------------------------------------------------------
-// Test
-// ---------------------------------------------------------------------------
-
-const client = mc(app)
-const alice = mc(app, { headers: { authorization: "alice" } })
-const bob = mc(app, { headers: { authorization: "bob" } })
-
-// Public
-console.log("health →", (await client.health.get()).data)
-
-// Auth required
-console.log("no auth →", (await client.me.get()).status)
-console.log("alice /me →", (await alice.me.get()).data)
-console.log("bob /me →", (await bob.me.get()).data)
-
-// Admin only
-console.log("bob /admin →", (await bob.admin.stats.get()).status, (await bob.admin.stats.get()).data)
-console.log("alice /admin →", (await alice.admin.stats.get()).data)
+const authed = mc(app, { headers: { authorization: "Bearer valid" } })
+console.log("me:", (await authed.me.get()).data)
+console.log("admin stats:", (await authed.admin.stats.get()).data)
